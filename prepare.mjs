@@ -1,7 +1,11 @@
 import {createHash} from 'node:crypto';
-import {cp, mkdir, readFile, writeFile, readdir} from 'node:fs/promises';
+import {cp, mkdir, readFile, writeFile, readdir, rm} from 'node:fs/promises';
 
 const file = path => new URL(path, import.meta.url);
+if (process.argv.includes('--clean-web')) {
+  await rm(file('dist-web/'), {recursive: true, force: true});
+  process.exit(0);
+}
 const web = process.argv.includes('--web');
 const output = path => file(`${web ? 'dist-web' : 'dist'}/${path}`);
 const modelUrl = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
