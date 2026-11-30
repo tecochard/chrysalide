@@ -31,8 +31,8 @@
     async request(path, options = {}) {
       const method = options.method ?? 'GET';
       if (method === 'POST' && path === '/api/portraits') {
+        if (options.body.size > 24 * 1024 * 1024) throw new Error('Fichier trop volumineux (24 Mio maximum).');
         const original = new Uint8Array(await options.body.arrayBuffer());
-        if (original.length > 24 * 1024 * 1024) throw new Error('Fichier trop volumineux (24 Mio maximum).');
         const points = await detect(await invoke('prepare_portrait', original));
         const name = decodeURIComponent(options.headers['X-Filename']);
         const metadata = new TextEncoder().encode(JSON.stringify({name, points}) + '\n');
