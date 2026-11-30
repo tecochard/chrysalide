@@ -10,6 +10,7 @@ let selected = [];
 let librarySelectionAnchor;
 let weights = [];
 let reopened = null;
+let reopenedId = null;
 let preview = null;
 let objectUrl = null;
 let busy = false;
@@ -805,11 +806,12 @@ $('game-next').addEventListener('click', () => nextGameRound(true));
 $('game-recipe').addEventListener('click', () => {
   if ($('game-recipe').getAttribute('aria-disabled') === 'true') return;
   const {recipe, blob, dimensions} = gameRound;
-  openComposition(recipe, URL.createObjectURL(blob), dimensions, true);
+  openComposition(recipe, URL.createObjectURL(blob), dimensions, {canPin: true});
 });
 
 function changed(autoPreview = true) {
   reopened = null;
+  reopenedId = null;
   preview = null;
   previewRevision++;
   const canRender = autoPreview && selected.length >= 2 && weights.some(weight => weight > 0);
@@ -828,7 +830,7 @@ function changed(autoPreview = true) {
   schedulePreview();
 }
 
-function openComposition(recipe, src, dimensions, canPin = false) {
+function openComposition(recipe, src, dimensions, {canPin = false, id = null} = {}) {
   librarySelectionAnchor = undefined;
   selected = recipe.sources.map(source => source.id);
   weights = recipe.sources.map(source => source.raw_weight);
@@ -838,6 +840,7 @@ function openComposition(recipe, src, dimensions, canPin = false) {
   }
   changed(false);
   reopened = recipe;
+  reopenedId = id;
   if (canPin) preview = recipe;
   setPreview(src, dimensions, recipe.frame);
   updateCoconSelection();
@@ -1058,7 +1061,7 @@ function specimen(item, index) {
 
   const reopen = button('Rouvrir la recette', () => {
     panel.hidePopover();
-    openComposition(r, url, `${r.width} × ${r.height} px · Papillon épinglé`);
+    openComposition(r, url, `${r.width} × ${r.height} px · Papillon épinglé`, {id: item.id});
   }, 'specimen-reopen');
   reopen.title = 'Retrouver les sources et les réglages dans le Cocon';
   reopen.dataset.workshopAction = '';
@@ -1096,7 +1099,7 @@ function specimen(item, index) {
       await api(`/api/history/${item.id}`, {method: 'DELETE'});
       if (panel.matches(':popover-open')) panel.hidePopover();
       history = history.filter(entry => entry.id !== item.id);
-      if (reopened === r) changed(false);
+      if (reopenedId === item.id) changed(false);
       historyView();
       if (!$('historique').hidden) {
         const next = $('history').querySelectorAll('.specimen-mount')[Math.min(index, history.length - 1)];
