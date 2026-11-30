@@ -1,6 +1,6 @@
 # Chrysalide pour Linux
 
-Application Tauri 2 hors ligne avec un moteur de morphing en Rust et un détecteur MediaPipe embarqué. Pas de compte, de serveur HTTP ni de Python à l’exécution.
+Application Tauri 2 hors ligne avec un moteur de morphing en Rust et un détecteur MediaPipe embarqué.
 
 ## Télécharger et installer
 
@@ -22,7 +22,6 @@ Un seul fichier par compte Linux : `${XDG_DATA_HOME:-$HOME/.local/share}/fr.chry
 - Dans **Chenilles → ⋯**, **Exporter la bibliothèque** crée une sauvegarde SQLite complète. **Importer une bibliothèque** la fusionne avec les données déjà présentes, sans modifier le fichier source.
 - Dans **Papillons → ⋯**, on peut exporter ou importer une collection, ou importer un seul papillon. Dans la fiche d’un papillon, **Exporter ce papillon** crée un fichier `.chrysalide` réimportable. Ces exports contiennent les rendus, les recettes et les photos originales utilisées, mais pas les chenilles sans lien. Pour partager uniquement le rendu, utilise **Télécharger le PNG**.
 - L’import réutilise les chenilles dont les originaux et les repères sont identiques, et ignore les papillons dont le rendu et la recette sont déjà présents. Le bilan indique les ajouts et les doublons. Rien n’est écrasé.
-- Les PNG existants restent inchangés. Le moteur Rust ne promet pas de reproduire les pixels du moteur Python. Pour recalculer une recette ancienne, change un réglage après l’avoir ouverte.
 
 ## Compiler
 
