@@ -1,4 +1,5 @@
 import {withStores, read} from './db.mjs';
+import {mergePortraits, prepareBackup, relinkResult} from './merge.mjs';
 
 const id = () => crypto.randomUUID().replaceAll('-', '');
 const digest = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
@@ -209,15 +210,13 @@ async function restore(file, scope = 'library') {
     await verifyImage(r.png, 'image/png');
   }
   return withStores(['portraits', 'results', 'settings'], 'readwrite', async (ps, rs, settings) => {
-    let addedPortraits = 0, addedResults = 0;
+    let addedResults = 0;
     const incoming = scope === 'library' ? portraits : portraits.filter(p => used.has(p.id));
-    for (const p of incoming) {
-      const existing = await read(ps.get(p.id));
-      if (!existing) { await read(ps.add(p, p.id)); addedPortraits++; }
-      else if (existing.sha !== p.sha || existing.point_sha !== p.point_sha) throw new Error('Deux chenilles ont le même identifiant mais des contenus différents.');
-    }
+    const {added, links} = mergePortraits(await read(ps.getAll()), incoming, id);
+    for (const p of added) await read(ps.add(p, p.id));
     let number = (await read(settings.get('number'))) ?? 0;
-    for (const r of sorted(results).reverse()) {
+    for (const result of sorted(results).reverse()) {
+      const r = relinkResult(result, links);
       const existing = await read(rs.get(r.id));
       if (!existing) { await read(rs.add({...r, number: ++number}, r.id)); addedResults++; }
       else if (existing.png.size !== r.png.size || canonicalJson(existing.recipe) !== canonicalJson(r.recipe)) {
@@ -225,7 +224,7 @@ async function restore(file, scope = 'library') {
       }
     }
     await read(settings.put(number, 'number'));
-    return {portraits_added: addedPortraits, portraits_reused: incoming.length - addedPortraits, butterflies_added: addedResults, butterflies_skipped: results.length - addedResults};
+    return {portraits_added: added.length, portraits_reused: incoming.length - added.length, butterflies_added: addedResults, butterflies_skipped: results.length - addedResults};
   });
 }
 
@@ -249,7 +248,7 @@ window.chrysalideWeb = {
     }
     const bytes = portraits.reduce((sum, p) => sum + p.original.size + p.display.size, 0) + results.reduce((sum, r) => sum + r.png.size, 0);
     if (bytes > maxBackupBytes) throw new Error('Sauvegarde trop volumineuse pour le Web (256 Mio maximum).');
-    const backup = await sqliteBackup({portraits, results});
+    const backup = await sqliteBackup(prepareBackup(portraits, results));
     if (backup.size > maxBackupBytes) throw new Error('Sauvegarde trop volumineuse pour le Web (256 Mio maximum).');
     const name = {library: 'chrysalide-sauvegarde.sqlite3', collection: 'chrysalide-collection.chrysalide', butterfly: `papillon-${key?.slice(0, 8)}.chrysalide`}[scope];
     save(backup, name);
