@@ -48,22 +48,41 @@ function link(text, href, filename) {
   return node;
 }
 
-function image(src, alt, className) {
+function image(src, alt, className, loading = 'lazy') {
   const node = el('img', undefined, className);
   node.alt = alt;
-  node.loading = 'lazy';
+  node.loading = loading;
   setImageSource(node, src);
   return node;
 }
 
 const mediaRequests = new WeakMap();
 const mediaReady = new WeakMap();
+const lazyMedia = new WeakMap();
+const mediaObserver = new IntersectionObserver(entries => {
+  for (const {target, isIntersecting} of entries) {
+    if (!isIntersecting || !target.isConnected) continue;
+    const load = lazyMedia.get(target);
+    forgetLazyMedia(target);
+    load?.();
+  }
+});
+
+function forgetLazyMedia(node) {
+  if (lazyMedia.delete(node)) mediaObserver.unobserve(node);
+}
+
+function forgetGalleryMedia(gallery) {
+  for (const node of gallery.querySelectorAll('img')) forgetLazyMedia(node);
+}
+
 function setImageSource(node, src) {
+  forgetLazyMedia(node);
   const token = {};
   mediaRequests.set(node, token);
   if (window.chrysalideWeb && src.startsWith('/api/')) {
     node.removeAttribute('src');
-    const ready = window.chrysalideWeb.request(src).then(response => response.blob()).then(async blob => {
+    const load = () => window.chrysalideWeb.request(src).then(response => response.blob()).then(async blob => {
       if (mediaRequests.get(node) !== token) return false;
       const url = URL.createObjectURL(blob);
       node.loading = 'eager';
@@ -79,7 +98,13 @@ function setImageSource(node, src) {
       if (mediaRequests.get(node) === token && !node.getAttribute('src')) node.dispatchEvent(new Event('error'));
       return false;
     });
-    mediaReady.set(node, ready);
+    if (node.loading === 'lazy') {
+      mediaReady.delete(node);
+      lazyMedia.set(node, load);
+      mediaObserver.observe(node);
+    } else {
+      mediaReady.set(node, load());
+    }
     return;
   }
   mediaReady.delete(node);
@@ -213,7 +238,9 @@ function libraryView() {
   refreshHoveredPortrait = undefined;
   const counts = new Map();
   for (const {name} of portraits) counts.set(name, (counts.get(name) || 0) + 1);
-  $('library').replaceChildren(...portraits.map(p => portraitTile(p, counts.get(p.name) > 1)));
+  const library = $('library');
+  forgetGalleryMedia(library);
+  library.replaceChildren(...portraits.map(p => portraitTile(p, counts.get(p.name) > 1)));
   $('library-empty').hidden = portraits.length > 0;
 }
 
@@ -652,8 +679,7 @@ function prepareGameChoices(candidates) {
     if (!choice) {
       choice = button('', () => guessGamePortrait(gameRound, p.id), 'game-choice');
       choice.dataset.portrait = p.id;
-      const thumbnail = image(display(p), `Portrait : ${p.name.replace(/\.[^.]+$/, '')}`);
-      thumbnail.loading = 'eager';
+      const thumbnail = image(display(p), `Portrait : ${p.name.replace(/\.[^.]+$/, '')}`, undefined, 'eager');
       choice.append(thumbnail);
     }
     return choice;
@@ -926,6 +952,7 @@ function weightControls() {
   $('weights').hidden = !selected.length;
   const box = $('weight-controls');
   const bar = $('weight-bar');
+  forgetGalleryMedia(box);
   box.replaceChildren();
   bar.replaceChildren();
   if (!selected.length) return;
@@ -1046,7 +1073,7 @@ function specimen(item, index) {
   mount.type = 'button';
   const name = r.name || (item.number ? `Papillon ${item.number}` : `Papillon ${item.id.slice(0, 8)}`);
   mount.setAttribute('aria-label', `Ouvrir la fiche : ${name}`);
-  mount.append(specimenThumbnail(url, r.frame, index < 6));
+  mount.append(specimenThumbnail(url, r.frame));
   const panel = el('section', undefined, 'specimen-details');
   panel.setAttribute('popover', 'auto');
   const title = el('h3', name);
@@ -1117,14 +1144,14 @@ function specimen(item, index) {
   return card;
 }
 
-function specimenThumbnail(url, frame, preload) {
+function specimenThumbnail(url, frame) {
   const tile = el('span', undefined, 'specimen-thumbnail');
   const loading = el('span', undefined, 'loading-spinner');
   loading.setAttribute('aria-hidden', 'true');
   tile.append(loading);
   const photo = el('img');
   photo.alt = '';
-  photo.loading = preload ? 'eager' : 'lazy';
+  photo.loading = 'lazy';
   photo.addEventListener('load', async () => {
     const thumbnail = frame === 'face' ? await faceThumbnail(photo) : photo;
     if (thumbnail !== photo) photo.replaceWith(thumbnail);
@@ -1259,7 +1286,9 @@ async function finishLibraryImport(report) {
 }
 
 function historyView() {
-  $('history').replaceChildren(...history.map(specimen));
+  const gallery = $('history');
+  forgetGalleryMedia(gallery);
+  gallery.replaceChildren(...history.map(specimen));
   if (!history.length) $('history').append(el('p', 'Pas encore de papillons.', 'hint'));
 }
 
