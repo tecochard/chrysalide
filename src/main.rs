@@ -88,34 +88,66 @@ async fn add_portrait(
     .await
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TransferScope {
+    Library,
+    Collection,
+    Butterfly,
+}
+
 #[tauri::command]
 async fn transfer_library(
     import: bool,
+    scope: TransferScope,
+    id: Option<String>,
     app: AppHandle,
     db: State<'_, Database>,
-) -> Result<bool, String> {
+) -> Result<Option<store::ImportReport>, String> {
     let file = db.0.clone();
     blocking(move || {
-        let dialog = app
-            .dialog()
-            .file()
-            .add_filter("Bibliothèque SQLite", &["sqlite3", "sqlite", "db"]);
+        let dialog = app.dialog().file();
+        let (dialog, filename) = match scope {
+            TransferScope::Library => (
+                dialog.add_filter("Bibliothèque SQLite", &["sqlite3", "sqlite", "db"]),
+                "chrysalide-sauvegarde.sqlite3".to_owned(),
+            ),
+            TransferScope::Collection => (
+                dialog.add_filter("Papillons Chrysalide", &["chrysalide"]),
+                "chrysalide-collection.chrysalide".to_owned(),
+            ),
+            TransferScope::Butterfly => (
+                dialog.add_filter("Papillons Chrysalide", &["chrysalide"]),
+                format!(
+                    "papillon-{}.chrysalide",
+                    id.as_deref()
+                        .and_then(|id| id.get(..8))
+                        .unwrap_or("chrysalide")
+                ),
+            ),
+        };
         let choice = if import {
             dialog.blocking_pick_file()
         } else {
-            dialog
-                .set_file_name("chrysalide-sauvegarde.sqlite3")
-                .blocking_save_file()
+            dialog.set_file_name(filename).blocking_save_file()
         };
-        let Some(path) = choice else { return Ok(false) };
+        let Some(path) = choice else { return Ok(None) };
         let path = path.into_path().map_err(|e| e.to_string())?;
         let mut db = store::open(&file)?;
         if import {
-            store::import_db(&mut db, &path)?;
+            store::import_db(&mut db, &path, matches!(scope, TransferScope::Butterfly)).map(Some)
         } else {
-            store::export_db(&db, &path)?;
+            match scope {
+                TransferScope::Library => store::export_db(&db, &path)?,
+                TransferScope::Collection => store::export_butterflies(&db, &path, None)?,
+                TransferScope::Butterfly => store::export_butterflies(
+                    &db,
+                    &path,
+                    Some(id.as_deref().ok_or("Papillon introuvable.")?),
+                )?,
+            }
+            Ok(Some(store::ImportReport::default()))
         }
-        Ok(true)
     })
     .await
 }
@@ -140,6 +172,20 @@ async fn download_media(
         Ok(true)
     })
     .await
+}
+
+#[tauri::command]
+fn open_project_repository() -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        gtk::gio::AppInfo::launch_default_for_uri(
+            "https://github.com/tecochard/chrysalide",
+            None::<&gtk::gio::AppLaunchContext>,
+        )
+        .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    Err("L’ouverture du navigateur n’est prise en charge que sous Linux.".into())
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -195,6 +241,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             photo_drop::read_dropped_photo,
             prepare_portrait,
             add_portrait,
+            open_project_repository,
             download_media,
             transfer_library
         ])

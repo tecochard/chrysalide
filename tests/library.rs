@@ -136,11 +136,30 @@ fn render_and_transfer_library() {
     let dest = tmp.path().join("import/atelier.sqlite3");
     store::init(&dest).unwrap();
     let mut dest = store::open(&dest).unwrap();
-    store::import_db(&mut dest, &backup).unwrap();
-    assert!(store::import_db(&mut dest, &backup).is_err());
-    let get = |db, path| parse(store::request(db, "GET", path, None).unwrap());
+    assert_eq!(
+        store::import_db(&mut dest, &backup, false)
+            .unwrap()
+            .butterflies_added,
+        2
+    );
+    let again = store::import_db(&mut dest, &backup, false).unwrap();
+    assert_eq!(again.butterflies_skipped, 2);
+    assert_eq!(again.portraits_reused, 2);
+    let get = |db: &rusqlite::Connection, path: &str| {
+        parse(store::request(db, "GET", path, None).unwrap())
+    };
     assert_eq!(get(&db, "/api/portraits"), get(&dest, "/api/portraits"));
-    assert_eq!(get(&db, "/api/history"), get(&dest, "/api/history"));
+    let without_numbers = |mut history: Value| {
+        for item in history.as_array_mut().unwrap() {
+            item.as_object_mut().unwrap().remove("number");
+        }
+        history
+    };
+    assert_eq!(
+        without_numbers(get(&db, "/api/history")),
+        without_numbers(get(&dest, "/api/history"))
+    );
+    assert_eq!(get(&dest, "/api/history")[0]["number"], 2);
     let original = format!("/api/portraits/{}/original", a.id);
     assert_eq!(store::media(&dest, &original).unwrap().0.body, one);
     let points = format!("/api/portraits/{}/points", a.id);
@@ -155,4 +174,161 @@ fn render_and_transfer_library() {
     store::request(&dest, "DELETE", &format!("/api/history/{id}"), None).unwrap();
     assert!(store::media(&dest, &png).is_err());
     assert!(store::media(&db, &png).is_ok());
+
+    // A share file must exclude unrelated portraits and other butterflies.
+    let extra =
+        store::import_photo(&db, "Autre portrait.jpg", &one, &synthetic_points(0.50)).unwrap();
+    let single = tmp.path().join("papillon.chrysalide");
+    let collection = tmp.path().join("collection.chrysalide");
+    store::export_butterflies(&db, &single, Some(id)).unwrap();
+    store::export_butterflies(&db, &collection, None).unwrap();
+    assert!(store::export_butterflies(&db, &single, Some(id)).is_err());
+    let source = store::open(&single).unwrap();
+    assert_eq!(get(&source, "/api/history"), json!([saved]));
+    assert_eq!(get(&source, "/api/portraits").as_array().unwrap().len(), 2);
+    assert!(store::media(&source, &format!("/api/portraits/{}/original", extra.id)).is_err());
+    assert_eq!(
+        get(&store::open(&collection).unwrap(), "/api/portraits")
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+
+    let other = tmp.path().join("other/atelier.sqlite3");
+    store::init(&other).unwrap();
+    let mut other = store::open(&other).unwrap();
+    let renamed =
+        store::import_photo(&other, "Renommé.jpg", &one, &synthetic_points(0.46)).unwrap();
+    let different_points =
+        store::import_photo(&other, &b.name, &two, &synthetic_points(0.50)).unwrap();
+    other
+        .execute(
+            "UPDATE portrait SET id=? WHERE id=?",
+            params![b.id, different_points.id],
+        )
+        .unwrap();
+    other
+        .execute(
+            "INSERT INTO result VALUES (?,?,?,?)",
+            params![
+                id,
+                "2025-01-01T00:00:00Z",
+                json!({"engine":"atelier-1:legacy","name":"Ne pas écraser"}).to_string(),
+                &preview.body
+            ],
+        )
+        .unwrap();
+    assert!(store::import_db(&mut other, &collection, true).is_err());
+    let before = get(&other, "/api/history");
+    let report = store::import_db(&mut other, &single, true).unwrap();
+    assert_eq!(
+        report,
+        store::ImportReport {
+            portraits_added: 1,
+            portraits_reused: 1,
+            butterflies_added: 1,
+            butterflies_skipped: 0
+        }
+    );
+    let items = get(&other, "/api/history");
+    assert_eq!(items[1], before[0]);
+    let imported = &items[0];
+    assert_ne!(imported["id"], id);
+    assert_eq!(imported["number"], 2);
+    assert_eq!(imported["recipe"]["sources"][0]["id"], renamed.id);
+    assert_eq!(imported["recipe"]["sources"][0]["name"], renamed.name);
+    assert_ne!(imported["recipe"]["sources"][1]["id"], b.id);
+    let rerender = store::request(
+        &other,
+        "POST",
+        "/api/preview",
+        Some(imported["recipe"].clone()),
+    )
+    .unwrap();
+    assert_eq!(rerender.body, preview.body);
+    assert_eq!(
+        store::import_db(&mut other, &single, true)
+            .unwrap()
+            .butterflies_skipped,
+        1
+    );
+    let merged = store::import_db(&mut other, &collection, false).unwrap();
+    assert_eq!(
+        (
+            merged.butterflies_added,
+            merged.butterflies_skipped,
+            merged.portraits_added
+        ),
+        (1, 1, 0)
+    );
+
+    // Invalid source references roll back portraits that were staged earlier in the import.
+    source
+        .execute("DELETE FROM portrait WHERE id=?", [&a.id])
+        .unwrap();
+    let invalid = tmp.path().join("invalid/atelier.sqlite3");
+    store::init(&invalid).unwrap();
+    let mut invalid = store::open(&invalid).unwrap();
+    assert!(store::import_db(&mut invalid, &single, true).is_err());
+    assert_eq!(get(&invalid, "/api/portraits"), json!([]));
+    assert_eq!(get(&invalid, "/api/history"), json!([]));
+}
+
+#[test]
+fn butterfly_numbers_survive_new_results_deletions_and_restarts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("library/atelier.sqlite3");
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    let old_db = store::open(&path).unwrap();
+    old_db.execute_batch("CREATE TABLE result (id TEXT PRIMARY KEY, created TEXT NOT NULL, recipe TEXT NOT NULL, png BLOB NOT NULL);").unwrap();
+    let ids = [
+        "a".repeat(32),
+        "b".repeat(32),
+        "c".repeat(32),
+        "d".repeat(32),
+    ];
+    let insert = |db: &rusqlite::Connection, index: usize, day: u8| {
+        db.execute(
+            "INSERT INTO result VALUES (?,?, '{}', X'00')",
+            params![ids[index], format!("2025-01-0{day}T00:00:00Z")],
+        )
+        .unwrap();
+    };
+    insert(&old_db, 1, 2);
+    insert(&old_db, 0, 1);
+    drop(old_db);
+    let numbers = |db: &rusqlite::Connection| {
+        parse(store::request(db, "GET", "/api/history", None).unwrap())
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| {
+                (
+                    item["id"].as_str().unwrap().to_owned(),
+                    item["number"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    store::init(&path).unwrap();
+    let db = store::open(&path).unwrap();
+    assert_eq!(numbers(&db), [(ids[1].clone(), 2), (ids[0].clone(), 1)]);
+    insert(&db, 2, 3);
+    assert_eq!(
+        numbers(&db),
+        [
+            (ids[2].clone(), 3),
+            (ids[1].clone(), 2),
+            (ids[0].clone(), 1)
+        ]
+    );
+    for id in [&ids[2], &ids[0]] {
+        store::request(&db, "DELETE", &format!("/api/history/{id}"), None).unwrap();
+    }
+    drop(db);
+    store::init(&path).unwrap();
+    let db = store::open(&path).unwrap();
+    insert(&db, 3, 4);
+    assert_eq!(numbers(&db), [(ids[3].clone(), 4), (ids[1].clone(), 2)]);
 }

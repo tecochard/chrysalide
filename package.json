@@ -3,7 +3,16 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "scripts": {"assets": "node prepare.mjs", "tauri": "tauri"},
-  "dependencies": {"@mediapipe/tasks-vision": "1.2.3"},
-  "devDependencies": {"@tauri-apps/cli": "^2"}
+  "scripts": {
+    "assets": "node prepare.mjs",
+    "tauri": "tauri",
+    "build:web": "cargo build --manifest-path web/engine/Cargo.toml --locked --target wasm32-unknown-unknown --release && wasm-bindgen --target web --out-dir dist-web/wasm --out-name engine web/engine/target/wasm32-unknown-unknown/release/chrysalide_web_engine.wasm && tauri icon icons/icon.png --png 512 --output dist-web && node prepare.mjs --web"
+  },
+  "dependencies": {
+    "@mediapipe/tasks-vision": "1.2.3",
+    "sql.js": "1.17.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2"
+  }
 }

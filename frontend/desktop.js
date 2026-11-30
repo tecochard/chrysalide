@@ -4,9 +4,6 @@
   const invoke = window.__TAURI__.core.invoke;
   const workerUrl = new URL('/detector.mjs', location.href);
   let detector;
-  const hoverLandmarksKey = 'chrysalide.landmarksOnHover';
-  let hoverLandmarks = false;
-  try { hoverLandmarks = localStorage.getItem(hoverLandmarksKey) === 'true'; } catch { /* Storage may be unavailable. */ }
 
   async function detect(png) {
     const bitmap = await createImageBitmap(new Blob([png], {type: 'image/png'}));
@@ -17,8 +14,16 @@
     }
   }
 
+  async function transfer(scope, importing, id = null) {
+    const report = await invoke('transfer_library', {scope, import: importing, id})
+      .catch(error => { throw new Error(error.message || String(error)); });
+    if (!report) return '';
+    if (!importing) return {library: 'Bibliothèque exportée.', collection: 'Collection exportée.', butterfly: 'Papillon exporté.'}[scope];
+    return finishLibraryImport(report);
+  }
+
   window.chrysalideDesktop = {
-    get hoverLandmarks() { return hoverLandmarks; },
+    transfer,
     mediaUrl(path) {
       return /^\/api\/(?:portraits\/[0-9a-f]{32}\/display|history\/[0-9a-f]{32}\.png)$/.test(path)
         ? `chrysalide-media://localhost${path}` : path;
@@ -45,9 +50,21 @@
       return new Response(body.subarray(offset + 1), {headers});
     },
     download(path) { return invoke('download_media', {path}); },
+    exportButterfly(id) { return transfer('butterfly', false, id); },
   };
 
   window.addEventListener('DOMContentLoaded', () => {
+    window.__TAURI__.app.getVersion().then(version => {
+      const label = $('app-version');
+      label.textContent = `Version ${version}`;
+      label.hidden = false;
+    }).catch(error => console.error('Version indisponible', error));
+    $('github-project').addEventListener('click', event => {
+      event.preventDefault();
+      invoke('open_project_repository').catch(error => {
+        status(`Impossible d’ouvrir GitHub : ${error.message || String(error)}`, 6000, true);
+      });
+    });
     const {listen} = window.__TAURI__.event;
     Promise.all([
       listen('photo-drag-hover', ({payload}) => {
@@ -65,50 +82,5 @@
       }),
     ]).catch(error => console.error('Glisser-déposer indisponible', error));
 
-    const menu = el('details', undefined, 'library-menu');
-    const trigger = el('summary', '⋯', 'secondary');
-    trigger.title = 'Gérer la bibliothèque';
-    trigger.setAttribute('aria-label', trigger.title);
-    const actions = el('div', undefined, 'library-transfer');
-    for (const [label, importing] of [['Importer une bibliothèque', true], ['Exporter la bibliothèque', false]]) {
-      const transfer = button(label, () => run('Ouverture du fichier…', async () => {
-        menu.open = false;
-        trigger.focus();
-        if (!await invoke('transfer_library', {import: importing})) return '';
-        if (!importing) return 'Bibliothèque exportée.';
-        await refreshLibrary();
-        history = await (await api('/api/history')).json();
-        historyView();
-        return 'Bibliothèque importée.';
-      }), 'secondary');
-      transfer.dataset.workshopAction = '';
-      actions.append(transfer);
-    }
-    const setting = el('label', undefined, 'library-switch');
-    const toggle = el('input');
-    toggle.type = 'checkbox';
-    toggle.setAttribute('role', 'switch');
-    toggle.checked = hoverLandmarks;
-    toggle.addEventListener('change', () => {
-      hoverLandmarks = toggle.checked;
-      try { localStorage.setItem(hoverLandmarksKey, String(hoverLandmarks)); }
-      catch { status('Impossible d’enregistrer le réglage.', 4000, true); }
-      refreshHoveredPortrait?.();
-    });
-    const track = el('span', undefined, 'library-switch-track');
-    track.setAttribute('aria-hidden', 'true');
-    setting.append('Repères au survol', toggle, track);
-    actions.append(setting);
-    menu.append(trigger, actions);
-    $('library-tools').append(menu);
-    document.addEventListener('click', event => {
-      if (menu.open && !menu.contains(event.target)) menu.open = false;
-    });
-    menu.addEventListener('keydown', event => {
-      if (event.key !== 'Escape' || !menu.open) return;
-      event.preventDefault();
-      menu.open = false;
-      trigger.focus();
-    });
   });
 })();

@@ -1,14 +1,15 @@
 use crate::engine::{self, Input, Point};
 use chrono::{SecondsFormat, Utc};
 use image::GenericImageView;
-use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, TransactionBehavior, backup::Backup, params,
-    params_from_iter, types::Value as SqlValue,
-};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, backup::Backup, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{collections::HashSet, fs, io::Write, path::Path, time::Duration};
+
+#[path = "transfer.rs"]
+mod transfer;
+pub use transfer::{ImportReport, export_butterflies, import_db};
 
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS portrait (
     id TEXT PRIMARY KEY, name TEXT NOT NULL, created TEXT NOT NULL,
@@ -17,6 +18,18 @@ const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS portrait (
     original BLOB NOT NULL, display BLOB NOT NULL, UNIQUE(name, sha));
     CREATE TABLE IF NOT EXISTS result (
     id TEXT PRIMARY KEY, created TEXT NOT NULL, recipe TEXT NOT NULL, png BLOB NOT NULL);";
+const NUMBERING_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS result_number (
+    number INTEGER PRIMARY KEY AUTOINCREMENT, result_id TEXT NOT NULL UNIQUE);
+    INSERT INTO result_number (result_id)
+    SELECT id FROM result WHERE NOT EXISTS (
+        SELECT 1 FROM result_number WHERE result_id=result.id
+    ) ORDER BY julianday(created), created, id;
+    CREATE TRIGGER IF NOT EXISTS number_result AFTER INSERT ON result BEGIN
+        INSERT INTO result_number (result_id) VALUES (NEW.id);
+    END;
+    CREATE TRIGGER IF NOT EXISTS unnumber_result AFTER DELETE ON result BEGIN
+        DELETE FROM result_number WHERE result_id=OLD.id;
+    END;";
 const SUMMARY: &str = "id,name,created,sha,point_sha,width,height";
 const PORTRAIT_COLUMNS: &str =
     "id,name,created,sha,point_sha,points,width,height,mime,original,display";
@@ -57,7 +70,13 @@ pub fn init(path: &Path) -> Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).map_err(msg)?;
     }
-    open(path)?.execute_batch(SCHEMA).map_err(msg)
+    let mut db = open(path)?;
+    let tx = db
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(msg)?;
+    tx.execute_batch(SCHEMA).map_err(msg)?;
+    tx.execute_batch(NUMBERING_SCHEMA).map_err(msg)?;
+    tx.commit().map_err(msg)
 }
 
 #[derive(Debug, Serialize)]
@@ -349,7 +368,7 @@ pub fn request(
         }
         ("GET", "/api/history") => {
             let mut stmt = db
-                .prepare("SELECT id,created,recipe FROM result ORDER BY created DESC")
+                .prepare("SELECT id,created,recipe,number FROM result JOIN result_number ON result_id=id ORDER BY created DESC, number DESC")
                 .map_err(msg)?;
             let rows = stmt
                 .query_map([], |r| {
@@ -357,14 +376,15 @@ pub fn request(
                         r.get::<_, String>(0)?,
                         r.get::<_, String>(1)?,
                         r.get::<_, String>(2)?,
+                        r.get::<_, u64>(3)?,
                     ))
                 })
                 .map_err(msg)?;
             let rows = rows
                 .map(|r| {
-                    let (id, created, recipe) = r.map_err(msg)?;
+                    let (id, created, recipe, number) = r.map_err(msg)?;
                     let recipe: Value = serde_json::from_str(&recipe).map_err(msg)?;
-                    Ok(json!({"id":id,"created":created,"recipe":recipe}))
+                    Ok(json!({"id":id,"created":created,"recipe":recipe,"number":number}))
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             Reply::json(rows)
@@ -445,7 +465,9 @@ pub fn request(
             }
             let id = new_id();
             let created = now();
-            let inserted = db.execute(
+            let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)
+                .map_err(msg)?;
+            let inserted = tx.execute(
                 "INSERT INTO result SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (
                     SELECT 1 FROM json_each(?3, '$.sources') AS source
                     WHERE NOT EXISTS (SELECT 1 FROM portrait WHERE id=json_extract(source.value, '$.id')))",
@@ -455,7 +477,15 @@ pub fn request(
             if inserted == 0 {
                 return Err("Un portrait de la recette a été supprimé.".into());
             }
-            Reply::json(json!({"id":id,"created":created,"recipe":recipe}))
+            let number: u64 = tx
+                .query_row(
+                    "SELECT number FROM result_number WHERE result_id=?",
+                    [&id],
+                    |r| r.get(0),
+                )
+                .map_err(msg)?;
+            tx.commit().map_err(msg)?;
+            Reply::json(json!({"id":id,"created":created,"recipe":recipe,"number":number}))
         }
         ("DELETE", p) if p.starts_with("/api/history/") => {
             let id = &p["/api/history/".len()..];
@@ -484,6 +514,10 @@ pub fn export_db(db: &Connection, destination: &Path) -> Result<(), String> {
             .run_to_completion(128, Duration::from_millis(10), None)
             .map_err(msg)?;
     }
+    persist_export(temp, destination)
+}
+
+fn persist_export(temp: tempfile::NamedTempFile, destination: &Path) -> Result<(), String> {
     temp.as_file().sync_all().map_err(msg)?;
     temp.persist_noclobber(destination).map_err(|e| {
         format!(
@@ -492,66 +526,6 @@ pub fn export_db(db: &Connection, destination: &Path) -> Result<(), String> {
         )
     })?;
     Ok(())
-}
-
-pub fn import_db(db: &mut Connection, source: &Path) -> Result<(), String> {
-    let mut source =
-        Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(msg)?;
-    source
-        .execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;")
-        .map_err(msg)?;
-    let snapshot = source.transaction().map_err(msg)?;
-    let target = db
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .map_err(msg)?;
-    let count: u64 = target
-        .query_row(
-            "SELECT (SELECT count(*) FROM portrait)+(SELECT count(*) FROM result)",
-            [],
-            |r| r.get(0),
-        )
-        .map_err(msg)?;
-    if count > 0 {
-        return Err("Import réservé à une bibliothèque vide. Tes données actuelles n’ont pas été modifiées.".into());
-    }
-    for (table, columns, n) in [
-        ("portrait", PORTRAIT_COLUMNS, 11),
-        ("result", RESULT_COLUMNS, 4),
-    ] {
-        let kind: Option<String> = snapshot
-            .query_row(
-                "SELECT type FROM sqlite_schema WHERE name=?",
-                [table],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(msg)?;
-        if kind.as_deref() != Some("table") {
-            return Err("Ce fichier n’est pas une bibliothèque Chrysalide.".into());
-        }
-        let mut query = snapshot
-            .prepare(&format!("SELECT {columns} FROM {table}"))
-            .map_err(msg)?;
-        let placeholders = vec!["?"; n].join(",");
-        let mut insert = target
-            .prepare(&format!(
-                "INSERT INTO {table} ({columns}) VALUES ({placeholders})"
-            ))
-            .map_err(msg)?;
-        let mut rows = query.query([]).map_err(msg)?;
-        while let Some(row) = rows.next().map_err(msg)? {
-            let id: String = row.get(0).map_err(msg)?;
-            if !valid_id(&id) {
-                return Err("Identifiant invalide dans la sauvegarde.".into());
-            }
-            let values = (0..n)
-                .map(|i| row.get::<_, SqlValue>(i))
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(msg)?;
-            insert.execute(params_from_iter(values)).map_err(msg)?;
-        }
-    }
-    target.commit().map_err(msg)
 }
 
 pub fn save_media(path: &Path, body: &[u8]) -> Result<(), String> {

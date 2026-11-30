@@ -14,7 +14,7 @@
       Chrysalide
     </h1>
     <nav aria-label="Vues de l’atelier">
-      <a href="#bibliotheque">Chenilles</a><a id="nav-cocon" href="#composer">Cocon<span id="cocon-count" aria-hidden="true" hidden></span></a><a href="#historique">Papillons</a><a href="#jeu">Jeu</a>
+      <a href="#bibliotheque">Chenilles</a><a id="nav-cocon" href="#composer">Cocon<span id="cocon-count" aria-hidden="true" hidden></span></a><a href="#historique">Papillons</a><a href="#jeu">Jeu</a><a href="#credits">Crédits</a>
     </nav>
   </header>
   <main class="shell">
@@ -82,19 +82,23 @@
       </div>
     </section>
     <section id="historique" hidden>
-      <div class="section-head"><h2>Papillons</h2></div>
+      <div class="section-head"><h2>Papillons</h2><div id="butterfly-tools" class="library-tools"></div></div>
       <div id="history" class="specimen-board"></div>
     </section>
     <section id="jeu" hidden>
       <div class="section-head"><h2>Jeu des mélanges</h2></div>
-      <p id="game-empty" class="hint">Chargement des chenilles…</p>
+      <p id="game-empty" class="hint" hidden>Ajoute au moins deux portraits dans Chenilles pour jouer.</p>
+      <div id="game-intro">
+        <p id="game-loading" class="hint" role="status"><span class="loading-spinner" aria-hidden="true"></span> Préparation de la manche…</p>
+        <p id="game-start-error" class="hint" role="status" hidden></p>
+        <button id="game-start" type="button" hidden>Réessayer</button>
+      </div>
       <div class="workspace" id="game-board" hidden>
         <div class="panel game-mystery">
           <div class="section-head"><h3>Le papillon mystère</h3></div>
           <div id="game-stage" class="stage" data-state="empty" aria-busy="false">
             <p id="game-wait" class="hint">Le papillon prend forme…</p>
             <img id="game-image" alt="Papillon mystère à deviner" hidden>
-            <canvas id="game-face" role="img" aria-label="Papillon mystère à deviner" hidden></canvas>
           </div>
         </div>
         <div class="panel game-guess">
@@ -108,6 +112,63 @@
           <div class="actions game-actions">
             <button id="game-recipe" class="secondary" type="button" aria-disabled="true" title="Sélectionne 2 chenilles (0/2)">Ouvrir la recette</button>
             <button id="game-next" type="button">Papillon suivant</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <section id="credits" hidden>
+      <div class="section-head"><h2>Crédits</h2></div>
+      <div class="credits-board">
+        <h3 class="credits-heading">Le projet</h3>
+        <div class="credits-row credits-featured">
+          <div class="credits-specimen">
+            <button type="button" class="specimen-mount" popovertarget="credits-app" aria-label="Chrysalide">
+              <img src="/credits/chrysalide.png" alt="" width="128" height="128">
+            </button>
+            <section class="specimen-details credits-detail" id="credits-app" popover aria-labelledby="credits-app-title">
+              <h3 id="credits-app-title">Chrysalide</h3>
+              <p>Un atelier de morphing de portraits hors ligne, pour créer et partager de magnifiques papillons.</p>
+              <p id="app-version" class="hint" hidden></p>
+            </section>
+          </div>
+          <div class="credits-specimen">
+            <button type="button" class="specimen-mount" popovertarget="credits-author" aria-label="Théo Ecochard">
+              <img class="credits-avatar" src="/credits/avatar.webp" alt="" width="128" height="128">
+            </button>
+            <section class="specimen-details credits-detail" id="credits-author" popover aria-labelledby="credits-author-title">
+              <h3 id="credits-author-title">Théo Ecochard</h3>
+              <a id="github-project" href="https://github.com/tecochard/chrysalide">
+                <img src="/github.svg" alt="" width="16" height="16"> Voir le dépôt sur GitHub
+              </a>
+              <small class="hint">Si le projet te plaît, une étoile sur GitHub est bienvenue.</small>
+            </section>
+          </div>
+        </div>
+        <h3 class="credits-heading">Technologies</h3>
+        <div class="credits-row">
+          <div class="credits-specimen">
+            <button type="button" class="specimen-mount" popovertarget="credits-tauri" aria-label="Tauri">
+              <img src="/credits/tauri.webp" alt="" width="96" height="96">
+            </button>
+            <section class="specimen-details credits-detail" id="credits-tauri" popover aria-labelledby="credits-tauri-title">
+              <h3 id="credits-tauri-title">Tauri</h3><p>Tauri relie l’interface au moteur local.</p>
+            </section>
+          </div>
+          <div class="credits-specimen">
+            <button type="button" class="specimen-mount" popovertarget="credits-rust" aria-label="Rust">
+              <img src="/credits/rust.webp" alt="" width="96" height="96">
+            </button>
+            <section class="specimen-details credits-detail" id="credits-rust" popover aria-labelledby="credits-rust-title">
+              <h3 id="credits-rust-title">Rust</h3><p>Rust calcule les mélanges de portraits.</p>
+            </section>
+          </div>
+          <div class="credits-specimen">
+            <button type="button" class="specimen-mount" popovertarget="credits-mediapipe" aria-label="MediaPipe">
+              <svg width="80" height="80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3H4a1 1 0 0 0-1 1v4m13-5h4a1 1 0 0 1 1 1v4M3 16v4a1 1 0 0 0 1 1h4m8 0h4a1 1 0 0 0 1-1v-4M8 10h.01M16 10h.01M9 15q3 4 6 0M12 10l-1 3h2"/></svg>
+            </button>
+            <section class="specimen-details credits-detail" id="credits-mediapipe" popover aria-labelledby="credits-mediapipe-title">
+              <h3 id="credits-mediapipe-title">MediaPipe</h3><p>MediaPipe repère les points du visage.</p>
+            </section>
           </div>
         </div>
       </div>

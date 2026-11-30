@@ -2,6 +2,7 @@ use image::{
     DynamicImage, GenericImageView, ImageDecoder, ImageFormat, ImageReader, RgbaImage,
     imageops::FilterType,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use rayon::prelude::*;
 use std::io::Cursor;
 
@@ -264,8 +265,11 @@ pub fn render(
             ];
         }
         let maps = mappings(&segments(points, size), &destination);
-        blend
-            .par_iter_mut()
+        #[cfg(target_arch = "wasm32")]
+        let pixels = blend.iter_mut();
+        #[cfg(not(target_arch = "wasm32"))]
+        let pixels = blend.par_iter_mut();
+        pixels
             .enumerate()
             .for_each(|(j, (sum, maximum))| {
                 let p = if active.len() == 1 {
@@ -300,10 +304,11 @@ pub fn render(
     };
     let feather = (span(0).min(span(1)) / 32.).clamp(1., 6.);
     let to_u8 = |value: f32| value.round_ties_even().clamp(0., 255.) as u8;
-    let bytes: Vec<u8> = blend
-        .into_par_iter()
-        .enumerate()
-        .flat_map_iter(|(i, (sum, max))| {
+    #[cfg(target_arch = "wasm32")]
+    let pixels = blend.into_iter();
+    #[cfg(not(target_arch = "wasm32"))]
+    let pixels = blend.into_par_iter();
+    let rgba = pixels.enumerate().map(|(i, (sum, max))| {
             let mut a = if max_alpha { max } else { sum[3] };
             if face {
                 a *= face_opacity(
@@ -324,7 +329,10 @@ pub fn render(
                     alpha,
                 ]
             }
-        })
-        .collect();
+        });
+    #[cfg(target_arch = "wasm32")]
+    let bytes = rgba.flatten().collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    let bytes = rgba.flat_map_iter(|pixel| pixel).collect();
     png(RgbaImage::from_raw(w, h, bytes).ok_or("Rendu invalide.")?)
 }

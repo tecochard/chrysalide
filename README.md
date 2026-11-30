@@ -2,15 +2,49 @@
 
 Application Tauri 2 hors ligne avec un moteur de morphing en Rust et un détecteur MediaPipe embarqué. Pas de compte, de serveur HTTP ni de Python à l’exécution.
 
+## Télécharger et installer
+
+Ouvre la page de la [dernière version](https://github.com/tecochard/chrysalide/releases/latest). En bas, dans **Assets**, télécharge le fichier qui correspond à ton système :
+
+| Système (x86-64) | Fichier à télécharger | Commande d’installation |
+| --- | --- | --- |
+| Debian / Ubuntu | `Chrysalide_…_amd64.deb` | `sudo apt install ./Chrysalide_0.1.0_amd64.deb` |
+| Arch Linux | `chrysalide-…-x86_64.pkg.tar.zst` | `sudo pacman -U ./chrysalide-0.1.0-1-x86_64.pkg.tar.zst` |
+
+Ouvre un terminal dans le dossier de téléchargement et lance la commande en utilisant le nom exact du fichier téléchargé. Ensuite, lance **Chrysalide** depuis le menu des applications.
+
+Pas besoin de télécharger les archives **Source code**. Aucun installateur Windows ou macOS n’est disponible pour le moment.
+
 ## Bibliothèque
 
 Un seul fichier par compte Linux : `${XDG_DATA_HOME:-$HOME/.local/share}/fr.chrysalide.app/atelier.sqlite3`. Il contient les originaux, repères, PNG et recettes. Ce fichier n’est pas chiffré par l’application.
 
-- **Importer une bibliothèque** dans **Chenilles** : choisir une sauvegarde SQLite Chrysalide. L’appli copie les entrées sans recalculer les repères et sans modifier le fichier source. L’import est réservé à une bibliothèque vide pour éviter tout écrasement.
-- **Exporter la bibliothèque** : créer une copie SQLite autonome. Pour transférer sur un autre appareil, importer cette copie sur une installation vide.
+- Dans **Chenilles → ⋯**, **Exporter la bibliothèque** crée une sauvegarde SQLite complète. **Importer une bibliothèque** la fusionne avec les données déjà présentes, sans modifier le fichier source.
+- Dans **Papillons → ⋯**, on peut exporter ou importer une collection, ou importer un seul papillon. Dans la fiche d’un papillon, **Exporter ce papillon** crée un fichier `.chrysalide` réimportable. Ces exports contiennent les rendus, les recettes et les photos originales utilisées, mais pas les chenilles sans lien. Pour partager uniquement le rendu, utilise **Télécharger le PNG**.
+- L’import réutilise les chenilles dont les originaux et les repères sont identiques, et ignore les papillons dont le rendu et la recette sont déjà présents. Le bilan indique les ajouts et les doublons. Rien n’est écrasé.
 - Les PNG existants restent inchangés. Le moteur Rust ne promet pas de reproduire les pixels du moteur Python. Pour recalculer une recette ancienne, change un réglage après l’avoir ouverte.
 
 ## Compiler
+
+### Prototype Web / PWA
+
+La bibliothèque Web reste dans IndexedDB, dans le profil du navigateur. Aucun portrait n’est envoyé au serveur. Après la mise en cache du premier chargement, le site fonctionne hors ligne. Dans **Chenilles**, exporte régulièrement une sauvegarde `.sqlite3` : vider les données du site efface la bibliothèque du navigateur, pas le fichier téléchargé.
+
+Web et Desktop utilisent le même format SQLite pour les sauvegardes de bibliothèque (`.sqlite3`), les collections et les papillons individuels (`.chrysalide`). Les transferts Web sont limités à 256 Mio par fichier.
+
+Pour construire et tester le site depuis la racine du dépôt (Rust et Node.js installés) :
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.130 --locked
+npm ci
+npm run build:web
+python3 -m http.server 8080 --bind 127.0.0.1 --directory dist-web
+```
+
+Ouvre <http://127.0.0.1:8080/>. Pour le partager, héberge `dist-web/` à la racine d’un site HTTPS. L’installation est proposée par les navigateurs compatibles. Le mode dossier local n’est pas encore pris en charge.
+
+### Desktop Linux
 
 Préparer Rust stable, Node.js (22 ou plus récent), npm, `pkg-config`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev` et les outils de compilation Linux. Depuis la racine du dépôt :
 

@@ -1,7 +1,7 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
-const viewIds = ['bibliotheque', 'composer', 'historique', 'jeu'];
+const viewIds = ['bibliotheque', 'composer', 'historique', 'jeu', 'credits'];
 const dateFormat = new Intl.DateTimeFormat('fr-FR', {dateStyle: 'medium', timeStyle: 'short'});
 const percent = new Intl.NumberFormat('fr-FR', {style: 'percent', maximumFractionDigits: 2});
 let portraits = [];
@@ -55,7 +55,33 @@ function image(src, alt, className) {
   return node;
 }
 
+const mediaRequests = new WeakMap();
+const mediaReady = new WeakMap();
 function setImageSource(node, src) {
+  const token = {};
+  mediaRequests.set(node, token);
+  if (window.chrysalideWeb && src.startsWith('/api/')) {
+    node.removeAttribute('src');
+    const ready = window.chrysalideWeb.request(src).then(response => response.blob()).then(async blob => {
+      if (mediaRequests.get(node) !== token) return false;
+      const url = URL.createObjectURL(blob);
+      node.loading = 'eager';
+      node.src = url;
+      try {
+        await node.decode();
+        return mediaRequests.get(node) === token;
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    }).catch(() => {
+      // A lookup failure has no native error event on the image.
+      if (mediaRequests.get(node) === token && !node.getAttribute('src')) node.dispatchEvent(new Event('error'));
+      return false;
+    });
+    mediaReady.set(node, ready);
+    return;
+  }
+  mediaReady.delete(node);
   const url = window.chrysalideDesktop?.mediaUrl(src) ?? src;
   if (url !== src && src.startsWith('/api/history/')) node.crossOrigin = 'anonymous';
   else node.removeAttribute('crossorigin');
@@ -84,10 +110,11 @@ function icon(path) {
 
 function downloadLink(url, filename, label, description = label) {
   const download = link('', url, filename);
-  if (window.chrysalideDesktop) {
+  const local = window.chrysalideDesktop ?? window.chrysalideWeb;
+  if (local) {
     download.addEventListener('click', event => {
       event.preventDefault();
-      run('Ouverture du fichier…', async () => await window.chrysalideDesktop.download(url) ? 'Image enregistrée.' : '');
+      run('Ouverture du fichier…', async () => await local.download(url, filename) ? 'Image enregistrée.' : '');
     });
   }
   download.className = 'portrait-icon';
@@ -98,8 +125,9 @@ function downloadLink(url, filename, label, description = label) {
 }
 
 async function api(path, options) {
-  if (window.chrysalideDesktop) {
-    try { return await window.chrysalideDesktop.request(path, options); }
+  const local = window.chrysalideDesktop ?? window.chrysalideWeb;
+  if (local) {
+    try { return await local.request(path, options); }
     catch (error) { throw new Error(error.message || String(error)); }
   }
   const response = await fetch(path, options);
@@ -131,7 +159,7 @@ function updateButtons() {
   $('butterfly-name').disabled = busy || !preview;
   $('save').disabled = busy || !preview;
   document.querySelectorAll('#frame, #alpha, [data-workshop-action]')
-    .forEach(control => { control.disabled = busy; });
+    .forEach(control => { control.disabled = busy || (control.hasAttribute('data-requires-butterflies') && !history.length); });
   document.querySelectorAll('#weight-controls input')
     .forEach(control => { control.disabled = busy || selected.length < 2; });
   updateGameRecipeButton();
@@ -176,6 +204,9 @@ function route() {
 }
 
 let refreshHoveredPortrait;
+const hoverLandmarksKey = 'chrysalide.landmarksOnHover';
+let hoverLandmarks = false;
+try { hoverLandmarks = localStorage.getItem(hoverLandmarksKey) === 'true'; } catch { /* Storage may be unavailable. */ }
 
 function libraryView() {
   refreshHoveredPortrait = undefined;
@@ -201,6 +232,7 @@ function portraitTile(p, duplicate) {
   const version = p.sha.slice(0, 8);
   if (duplicate) title.append(' ', el('small', version, 'hint'));
   const description = duplicate ? `${p.name}, version ${version}` : p.name;
+  title.title = description;
   const select = button('', event => selectLibraryPortrait(p.id, event.shiftKey), 'portrait-select');
   select.dataset.portrait = p.id;
   select.dataset.workshopAction = '';
@@ -245,7 +277,7 @@ function portraitTile(p, duplicate) {
   tile.append(frame, caption, message, properties);
 
   let hovering = false;
-  const wantsPoints = () => toggle.checked || (hovering && (window.chrysalideDesktop?.hoverLandmarks ?? true));
+  const wantsPoints = () => toggle.checked || (hovering && (hoverLandmarks || !(window.chrysalideDesktop ?? window.chrysalideWeb)));
 
   async function updatePoints() {
     overlay.toggleAttribute('hidden', !wantsPoints() || !overlay.hasChildNodes());
@@ -370,7 +402,6 @@ async function removePortrait(portrait, description, trigger) {
       gameImageUrl = null;
       $('game-image').removeAttribute('src');
       $('game-image').hidden = true;
-      $('game-face').hidden = true;
       $('game-next').textContent = 'Papillon suivant';
       $('game-choices').replaceChildren();
       $('jeu').classList.remove('game-reveal');
@@ -487,7 +518,10 @@ function setPreview(src = '', dimensions = '', frame = 'full') {
   $('preview-face').hidden = true;
   previewImage.dataset.frame = frame;
   if (src) setImageSource(previewImage, src);
-  else previewImage.removeAttribute('src');
+  else {
+    mediaRequests.delete(previewImage);
+    previewImage.removeAttribute('src');
+  }
   $('dimensions').textContent = dimensions;
   previewState(src ? 'result' : 'empty');
 }
@@ -527,18 +561,40 @@ function drawFaceDetail(image, canvas) {
   canvas.hidden = false;
 }
 
+async function faceThumbnail(photo) {
+  try {
+    const canvas = el('canvas');
+    if (cropFaceDetail(photo, canvas)) {
+      const thumbnail = el('img');
+      thumbnail.alt = photo.alt;
+      thumbnail.src = canvas.toDataURL();
+      await thumbnail.decode();
+      return thumbnail;
+    }
+  } catch {
+    // Keep the original PNG if the crop cannot be displayed.
+  }
+  return photo;
+}
+
 $('preview-image').addEventListener('load', event => {
   const image = event.currentTarget;
   if (image.dataset.frame === 'face' && !image.hidden) drawFaceDetail(image, $('preview-face'));
 });
 
 function updateGameAvailability() {
-  if ($('jeu').hidden || !gameLibraryReady) return;
+  if ($('jeu').hidden) return;
   const playable = portraits.length >= 2;
-  $('game-empty').hidden = playable;
-  $('game-board').hidden = !playable;
-  if (!playable) $('game-empty').textContent = 'Ajoute au moins deux portraits dans Chenilles pour jouer.';
-  else if (!gameRound && !gameLoading) nextGameRound();
+  // Once a round is shown, keep the board visible during subsequent renders.
+  const showBoard = playable && gameChoices.childElementCount > 0;
+  $('game-empty').hidden = !gameLibraryReady || playable;
+  $('game-intro').hidden = gameLibraryReady && (!playable || showBoard);
+  $('game-board').hidden = !showBoard;
+  const error = $('game-start-error');
+  if (gameLibraryReady && !playable) error.hidden = true;
+  $('game-loading').hidden = !error.hidden;
+  $('game-start').hidden = error.hidden;
+  if (gameLibraryReady && playable && !showBoard && !gameLoading && error.hidden) nextGameRound();
 }
 
 function randomGamePair(ids, previous) {
@@ -588,22 +644,19 @@ function fitGameChoices(width, height) {
 
 new ResizeObserver(([{contentRect: {width, height}}]) => fitGameChoices(width, height)).observe(gameChoices);
 
-function renderGameChoices(candidates, round) {
-  const choices = gameChoices;
-  const existing = new Map(Array.from(choices.children, choice => [choice.dataset.portrait, choice]));
-  choices.replaceChildren(...candidates.map(p => {
+function prepareGameChoices(candidates) {
+  const existing = new Map(Array.from(gameChoices.children, choice => [choice.dataset.portrait, choice]));
+  return candidates.map(p => {
     let choice = existing.get(p.id);
     if (!choice) {
       choice = button('', () => guessGamePortrait(gameRound, p.id), 'game-choice');
       choice.dataset.portrait = p.id;
-      choice.append(image(display(p), `Portrait : ${p.name.replace(/\.[^.]+$/, '')}`));
+      const thumbnail = image(display(p), `Portrait : ${p.name.replace(/\.[^.]+$/, '')}`);
+      thumbnail.loading = 'eager';
+      choice.append(thumbnail);
     }
-    updateGameCard(choice, round);
     return choice;
-  }));
-  choices.style.setProperty('--game-count', Math.max(1, candidates.length));
-  const {width, height} = choices.getBoundingClientRect();
-  fitGameChoices(width, height);
+  });
 }
 
 function updateGameCard(choice, round) {
@@ -661,6 +714,9 @@ async function nextGameRound(focusChoices = false) {
     return;
   }
   gameLoading = true;
+  const firstRound = gameChoices.childElementCount === 0;
+  $('game-start-error').hidden = true;
+  updateGameAvailability();
   updateGameRecipeButton();
   const revision = gameRevision;
   $('jeu').classList.remove('game-reveal');
@@ -670,9 +726,9 @@ async function nextGameRound(focusChoices = false) {
   const recipe = {frame: 'face', alpha: 'max', sources: pair.map(id => ({id, raw_weight: .5}))};
   const stage = $('game-stage');
   const photo = $('game-image');
-  const detail = $('game-face');
   const next = $('game-next');
   next.textContent = 'Papillon suivant';
+  photo.hidden = true;
   stage.setAttribute('aria-busy', 'true');
   $('game-wait').hidden = false;
   $('game-wait').textContent = 'Le papillon prend forme…';
@@ -681,42 +737,70 @@ async function nextGameRound(focusChoices = false) {
   $('game-feedback').textContent = 'Préparation de la manche…';
   for (const choice of $('game-choices').children) updateGameCard(choice, null);
   try {
-    const response = await api('/api/preview', jsonPost(recipe));
-    const blob = await response.blob();
+    const choices = prepareGameChoices(candidates);
+    const [blob] = await Promise.all([
+      api('/api/preview', jsonPost(recipe)).then(response => response.blob()),
+      Promise.all(choices.map(async choice => {
+        const image = choice.firstElementChild;
+        const pending = mediaReady.get(image);
+        if (!pending) await image.decode();
+        else if (!(await pending)) throw new Error('Impossible de charger une chenille de la manche.');
+      })),
+    ]);
     if (revision !== gameRevision) return;
+    const original = el('img');
+    original.alt = photo.alt;
     const nextImageUrl = URL.createObjectURL(blob);
-    if (gameImageUrl) URL.revokeObjectURL(gameImageUrl);
-    gameImageUrl = nextImageUrl;
-    photo.src = gameImageUrl;
-    await photo.decode();
+    let thumbnail;
+    try {
+      original.src = nextImageUrl;
+      await original.decode();
+      thumbnail = await faceThumbnail(original);
+    } finally {
+      if (revision !== gameRevision || thumbnail !== original) URL.revokeObjectURL(nextImageUrl);
+    }
     if (revision !== gameRevision) return;
-    detail.hidden = true;
-    photo.hidden = false;
-    drawFaceDetail(photo, detail);
+    if (gameImageUrl) URL.revokeObjectURL(gameImageUrl);
+    gameImageUrl = thumbnail === original ? nextImageUrl : null;
+    thumbnail.id = photo.id;
+    photo.replaceWith(thumbnail);
     stage.dataset.state = 'result';
     $('game-wait').hidden = true;
     $('game-count').textContent = '0 / 2';
     $('game-feedback').textContent = '';
-    gameRound = {pair, guesses: new Set(), recipe, blob, dimensions: `${photo.naturalWidth} × ${photo.naturalHeight} px`};
-    renderGameChoices(candidates, gameRound);
+    gameRound = {pair, guesses: new Set(), recipe, blob, dimensions: `${original.naturalWidth} × ${original.naturalHeight} px`};
+    for (const choice of choices) updateGameCard(choice, gameRound);
+    gameChoices.replaceChildren(...choices);
+    gameChoices.style.setProperty('--game-count', choices.length);
+    updateGameAvailability();
+    const {width, height} = gameChoices.getBoundingClientRect();
+    fitGameChoices(width, height);
     if (focusChoices && !gameSkipPending && !$('jeu').hidden) $('game-choices').firstElementChild?.focus();
   } catch (error) {
     if (revision !== gameRevision) return;
     $('game-wait').textContent = 'Papillon indisponible.';
-    $('game-feedback').textContent = error.message || 'Le papillon n’a pas pu être généré.';
+    const message = error.message || 'Le papillon n’a pas pu être généré.';
+    $('game-feedback').textContent = message;
     next.textContent = 'Réessayer';
-    if (focusChoices && !$('jeu').hidden) next.focus();
+    if (firstRound) {
+      $('game-start-error').textContent = message;
+      $('game-start-error').hidden = false;
+    }
   } finally {
     gameLoading = false;
     stage.setAttribute('aria-busy', 'false');
     updateGameRecipeButton();
+    updateGameAvailability();
+    if (revision === gameRevision && focusChoices && !gameRound && !$('jeu').hidden) {
+      (firstRound ? $('game-start') : next).focus();
+    }
     const skip = gameSkipPending;
     gameSkipPending = false;
-    if (revision !== gameRevision) updateGameAvailability();
-    else if (skip && !$('jeu').hidden) nextGameRound(true);
+    if (revision === gameRevision && skip && !$('jeu').hidden) nextGameRound(true);
   }
 }
 
+$('game-start').addEventListener('click', () => nextGameRound(true));
 $('game-next').addEventListener('click', () => nextGameRound(true));
 $('game-recipe').addEventListener('click', () => {
   if ($('game-recipe').getAttribute('aria-disabled') === 'true') return;
@@ -957,43 +1041,16 @@ function specimen(item, index) {
   const card = el('article', undefined, 'specimen');
   const mount = el('button', undefined, 'specimen-mount');
   mount.type = 'button';
-  const name = r.name || `Papillon ${index + 1}`;
+  const name = r.name || (item.number ? `Papillon ${item.number}` : `Papillon ${item.id.slice(0, 8)}`);
   mount.setAttribute('aria-label', `Ouvrir la fiche : ${name}`);
-  const photo = image(url, '');
-  mount.append(photo);
-  if (r.frame === 'face') {
-    photo.addEventListener('load', async () => {
-      const canvas = el('canvas');
-      try {
-        if (!cropFaceDetail(photo, canvas)) return;
-        const detail = image(canvas.toDataURL(), '');
-        detail.loading = 'eager';
-        await detail.decode();
-        photo.replaceWith(detail);
-      } catch {
-        // Keep the original PNG visible if the cropped thumbnail cannot be created.
-      }
-    }, {once: true});
-  }
-  const pin = icon('M12 11 29 37');
-  pin.classList.add('specimen-pin');
-  pin.setAttribute('viewBox', '0 0 40 48');
-  const head = document.createElementNS(svgNS, 'circle');
-  head.classList.add('specimen-pin-head');
-  head.setAttribute('cx', '10');
-  head.setAttribute('cy', '8');
-  head.setAttribute('r', '5');
-  pin.append(head);
-  mount.append(pin);
-
+  mount.append(specimenThumbnail(url, r.frame, index < 6));
   const panel = el('section', undefined, 'specimen-details');
   panel.setAttribute('popover', 'auto');
   const title = el('h3', name);
   title.id = `specimen-${item.id}`;
   panel.setAttribute('aria-labelledby', title.id);
-  mount.popoverTargetElement = panel;
   const sources = el('ul', undefined, 'specimen-sources');
-  for (const src of r.sources) {
+  for (const src of r.sources ?? []) {
     const row = el('li');
     row.append(el('span', src.name), el('span', percent.format(src.weight), 'hint'));
     sources.append(row);
@@ -1006,7 +1063,21 @@ function specimen(item, index) {
   reopen.title = 'Retrouver les sources et les réglages dans le Cocon';
   reopen.dataset.workshopAction = '';
   const header = el('div', undefined, 'actions');
-  header.append(title, downloadLink(url, `morphing-${item.id.slice(0, 8)}.png`, 'Télécharger le PNG'));
+  const fileActions = el('div', undefined, 'specimen-file-actions');
+  fileActions.append(downloadLink(url, `morphing-${item.id.slice(0, 8)}.png`, 'Télécharger le PNG'));
+  const local = window.chrysalideDesktop ?? window.chrysalideWeb;
+  if (local?.exportButterfly && r.sources?.length >= 2) {
+    const exportButton = button('', () => {
+      if (busy || !window.confirm('Le fichier contiendra aussi les photos originales des chenilles utilisées. Exporter ce papillon ?')) return;
+      run('Ouverture du fichier…', () => local.exportButterfly(item.id));
+    }, 'portrait-icon');
+    exportButton.append(icon('M12 15V3m-5 5 5-5 5 5M4 16v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4'));
+    exportButton.title = 'Exporter ce papillon et ses chenilles';
+    exportButton.setAttribute('aria-label', exportButton.title);
+    exportButton.dataset.workshopAction = '';
+    fileActions.append(exportButton);
+  }
+  header.append(title, fileActions);
   const properties = el('dl', undefined, 'specimen-properties');
   const alphaValue = el('dd', r.alpha === 'max' ? 'Maximum' : 'Moyen', 'specimen-alpha');
   properties.append(el('dt', 'Dimensions'), el('dd', `${r.width} × ${r.height} px`),
@@ -1035,9 +1106,47 @@ function specimen(item, index) {
     });
   }, 'specimen-remove');
   alphaValue.append(remove);
-  panel.append(header, el('h4', 'Émergence'), date, recipeDetails, el('h4', 'Propriétés de l’image'), properties);
+  panel.append(header, el('h4', 'Émergence\u00a0:'), date);
+  if (r.sources?.length >= 2) panel.append(recipeDetails, el('h4', 'Propriétés de l’image'), properties);
+  else panel.append(remove);
   card.append(mount, panel);
+  wireSpecimen(mount, panel, () => { recipeDetails.open = false; });
+  return card;
+}
 
+function specimenThumbnail(url, frame, preload) {
+  const tile = el('span', undefined, 'specimen-thumbnail');
+  const loading = el('span', undefined, 'loading-spinner');
+  loading.setAttribute('aria-hidden', 'true');
+  tile.append(loading);
+  const photo = el('img');
+  photo.alt = '';
+  photo.loading = preload ? 'eager' : 'lazy';
+  photo.addEventListener('load', async () => {
+    const thumbnail = frame === 'face' ? await faceThumbnail(photo) : photo;
+    if (thumbnail !== photo) photo.replaceWith(thumbnail);
+    loading.remove();
+  }, {once: true});
+  photo.addEventListener('error', () => {
+    tile.replaceChildren(el('span', 'Image indisponible', 'hint'));
+  }, {once: true});
+  tile.append(photo);
+  setImageSource(photo, url);
+  return tile;
+}
+
+function wireSpecimen(mount, panel, onClose) {
+  const pin = icon('M12 11 29 37');
+  pin.classList.add('specimen-pin');
+  pin.setAttribute('viewBox', '0 0 40 48');
+  const head = document.createElementNS(svgNS, 'circle');
+  head.classList.add('specimen-pin-head');
+  head.setAttribute('cx', '10');
+  head.setAttribute('cy', '8');
+  head.setAttribute('r', '5');
+  pin.append(head);
+  mount.append(pin);
+  mount.popoverTargetElement = panel;
   let pinned = false;
   let closeTimer;
   const isOpen = () => panel.matches(':popover-open');
@@ -1055,7 +1164,7 @@ function specimen(item, index) {
   panel.addEventListener('toggle', event => {
     if (event.newState === 'closed') {
       pinned = false;
-      recipeDetails.open = false;
+      onClose?.();
     }
   });
   mount.addEventListener('pointerenter', event => {
@@ -1073,7 +1182,77 @@ function specimen(item, index) {
     });
   }
   panel.addEventListener('pointerenter', () => clearTimeout(closeTimer));
-  return card;
+}
+
+function transferMenu(container, title, entries, local) {
+  const menu = el('details', undefined, 'library-menu');
+  const trigger = el('summary', '⋯', 'secondary');
+  trigger.title = title;
+  trigger.setAttribute('aria-label', title);
+  const actions = el('div', undefined, 'library-transfer');
+  const close = () => { menu.open = false; trigger.focus(); };
+  for (const [label, scope, importing] of entries) {
+    const action = button(label, () => {
+      if (busy) return;
+      close();
+      if (scope === 'collection' && !importing && !window.confirm('Le fichier contiendra aussi les photos originales des chenilles utilisées. Exporter la collection ?')) return;
+      run('Ouverture du fichier…', () => local.transfer(scope, importing));
+    }, 'secondary');
+    action.dataset.workshopAction = '';
+    if (scope === 'collection' && !importing) action.dataset.requiresButterflies = '';
+    actions.append(action);
+  }
+  menu.append(trigger, actions);
+  $(container).append(menu);
+  document.addEventListener('click', event => {
+    if (menu.open && !menu.contains(event.target)) menu.open = false;
+  });
+  menu.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !menu.open) return;
+    event.preventDefault();
+    close();
+  });
+  return actions;
+}
+
+function setupTransferMenus(local) {
+  const actions = transferMenu('library-tools', 'Gérer la bibliothèque', [
+    ['Importer une bibliothèque…', 'library', true],
+    ['Exporter la bibliothèque…', 'library', false],
+  ], local);
+  transferMenu('butterfly-tools', 'Gérer les papillons', [
+    ['Importer une collection…', 'collection', true],
+    ['Exporter la collection…', 'collection', false],
+    ['Importer un papillon…', 'butterfly', true],
+  ], local);
+  const setting = el('label', undefined, 'library-switch');
+  const toggle = el('input');
+  toggle.type = 'checkbox';
+  toggle.setAttribute('role', 'switch');
+  toggle.checked = hoverLandmarks;
+  toggle.addEventListener('change', () => {
+    hoverLandmarks = toggle.checked;
+    try { localStorage.setItem(hoverLandmarksKey, String(hoverLandmarks)); }
+    catch { status('Impossible d’enregistrer le réglage.', 4000, true); }
+    refreshHoveredPortrait?.();
+  });
+  const track = el('span', undefined, 'library-switch-track');
+  track.setAttribute('aria-hidden', 'true');
+  setting.append('Repères au survol', toggle, track);
+  actions.append(setting);
+}
+
+async function finishLibraryImport(report) {
+  await refreshLibrary();
+  history = await (await api('/api/history')).json();
+  historyView();
+  const count = (n, noun, plural, action) => `${n} ${n === 1 ? noun : plural} ${action}${n === 1 ? '' : 's'}`;
+  return [
+    count(report.butterflies_added, 'papillon', 'papillons', 'ajouté'),
+    count(report.butterflies_skipped, 'papillon', 'papillons', 'ignoré'),
+    count(report.portraits_added, 'chenille', 'chenilles', 'ajoutée'),
+    count(report.portraits_reused, 'chenille', 'chenilles', 'réutilisée'),
+  ].join(' · ');
 }
 
 function historyView() {
@@ -1081,7 +1260,13 @@ function historyView() {
   if (!history.length) $('history').append(el('p', 'Pas encore de papillons.', 'hint'));
 }
 
+for (const mount of $('credits').querySelectorAll('[popovertarget]')) {
+  wireSpecimen(mount, $(mount.getAttribute('popovertarget')));
+}
 window.addEventListener('hashchange', route);
+const transferAdapter = window.chrysalideDesktop ?? window.chrysalideWeb;
+if (transferAdapter?.transfer) setupTransferMenus(transferAdapter);
+if (window.chrysalideWeb) window.chrysalideWeb.finishImport = finishLibraryImport;
 route();
 run('Chargement de l’atelier…', async () => {
   await Promise.all([refreshLibrary(), (async () => {
