@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {test} from 'node:test';
-import {mergePortraits, prepareBackup, relinkResult} from '../web/client/merge.mjs';
+import {mergePortraits, prepareBackup, relinkResult, resultFingerprints} from '../web/client/merge.mjs';
 
 const portrait = (id, name = 'portrait.png', point_sha = 'same-points') => ({id, name, sha: 'same-photo', point_sha});
 
@@ -26,4 +27,16 @@ test('repair name conflicts in a legacy export without changing local portraits'
   assert.deepEqual(backup.results[0].recipe.sources, backup.portraits);
   assert.equal(backup.results[0].recipe_json, undefined);
   assert.equal(b.name, a.name);
+});
+
+test('a round-trip rename preserves result identity, but different PNG bytes do not', async () => {
+  const a = portrait('a');
+  const b = portrait('b', 'b.png');
+  const source = {id: 'original', png: new Blob(['red']), recipe: {sources: [a, b]}};
+  const renamed = {...source, id: 'renamed', recipe: {sources: [{...a, id: 'c', name: 'other.png'}, b]}};
+  const different = {...renamed, id: 'different', png: new Blob(['tan'])};
+  const fingerprint = bytes => createHash('sha256').update(new Uint8Array(bytes)).digest('hex');
+  const {imported, local} = await resultFingerprints([source], [renamed, different], fingerprint);
+  assert.equal(imported.get('original'), local.get('renamed'));
+  assert.notEqual(imported.get('original'), local.get('different'));
 });

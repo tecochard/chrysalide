@@ -60,3 +60,31 @@ export function prepareBackup(portraits, results) {
   const links = new Map(renamed.map(p => [p.id, p]));
   return {portraits: renamed, results: results.map(r => relinkResult(r, links))};
 }
+
+function recipeKey({recipe, png}) {
+  const sources = recipe.sources?.map(source => {
+    if (typeof source.sha !== 'string' || typeof source.point_sha !== 'string') return source;
+    const {id, name, ...content} = source;
+    return content;
+  });
+  return JSON.stringify([png.size, sources ? {...recipe, sources} : recipe], (_, item) =>
+    item && typeof item === 'object' && !Array.isArray(item)
+      ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
+}
+
+export async function resultFingerprints(incoming, existing, digest) {
+  const key = async (result, recipe) => JSON.stringify([recipe, await digest(await result.png.arrayBuffer())]);
+  const wanted = new Set();
+  const imported = new Map();
+  const local = new Map();
+  for (const r of incoming) {
+    const recipe = recipeKey(r);
+    wanted.add(recipe);
+    imported.set(r.id, await key(r, recipe));
+  }
+  for (const r of existing) {
+    const recipe = recipeKey(r);
+    if (wanted.has(recipe)) local.set(r.id, await key(r, recipe));
+  }
+  return {imported, local};
+}

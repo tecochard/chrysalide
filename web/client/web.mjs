@@ -1,5 +1,5 @@
 import {withStores, read} from './db.mjs';
-import {mergePortraits, prepareBackup, relinkResult} from './merge.mjs';
+import {mergePortraits, prepareBackup, relinkResult, resultFingerprints} from './merge.mjs';
 
 const id = () => crypto.randomUUID().replaceAll('-', '');
 const digest = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
@@ -9,8 +9,6 @@ const portraitMeta = ({original, display, points, points_json, ...meta}) => meta
 const resultMeta = ({png, recipe_json, ...meta}) => meta;
 const keyPattern = /^[a-f0-9]{32}$/;
 const hashPattern = /^[a-f0-9]{64}$/;
-const canonicalJson = value => JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
-  ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
 const png = bytes => new Blob([bytes], {type: 'image/png'});
 const list = name => withStores([name], 'readonly', store => read(store.getAll()));
 const find = (name, key) => withStores([name], 'readonly', store => read(store.get(key)));
@@ -209,19 +207,32 @@ async function restore(file, scope = 'library') {
     }
     await verifyImage(r.png, 'image/png');
   }
+  // Blob reads cannot keep an IndexedDB transaction alive. The numbering counter
+  // detects additions between snapshots; current keys account for deletions.
+  const [existingResults, lastNumber] = await withStores(['results', 'settings'], 'readonly', (rs, settings) =>
+    Promise.all([read(rs.getAll()), read(settings.get('number'))]));
+  const fingerprints = await resultFingerprints(results, existingResults, digest);
   return withStores(['portraits', 'results', 'settings'], 'readwrite', async (ps, rs, settings) => {
     let addedResults = 0;
+    const [currentNumber, keys, library] = await Promise.all([read(settings.get('number')), read(rs.getAllKeys()), read(ps.getAll())]);
+    if (currentNumber !== lastNumber) throw new Error('La bibliothèque a changé pendant l’import. Réessaie.');
+    const ids = new Set(keys);
+    const reserved = new Set(results.map(r => r.id));
+    const known = new Set(keys.map(key => fingerprints.local.get(key)).filter(Boolean));
     const incoming = scope === 'library' ? portraits : portraits.filter(p => used.has(p.id));
-    const {added, links} = mergePortraits(await read(ps.getAll()), incoming, id);
+    const {added, links} = mergePortraits(library, incoming, id);
     for (const p of added) await read(ps.add(p, p.id));
-    let number = (await read(settings.get('number'))) ?? 0;
+    let number = currentNumber ?? 0;
     for (const result of sorted(results).reverse()) {
+      const fingerprint = fingerprints.imported.get(result.id);
+      if (known.has(fingerprint)) continue;
       const r = relinkResult(result, links);
-      const existing = await read(rs.get(r.id));
-      if (!existing) { await read(rs.add({...r, number: ++number}, r.id)); addedResults++; }
-      else if (existing.png.size !== r.png.size || canonicalJson(existing.recipe) !== canonicalJson(r.recipe)) {
-        throw new Error('Deux papillons ont le même identifiant mais des contenus différents.');
-      }
+      let key = r.id;
+      if (ids.has(key)) do { key = id(); } while (ids.has(key) || reserved.has(key));
+      await read(rs.add({...r, id: key, number: ++number}, key));
+      ids.add(key);
+      known.add(fingerprint);
+      addedResults++;
     }
     await read(settings.put(number, 'number'));
     return {portraits_added: added.length, portraits_reused: incoming.length - added.length, butterflies_added: addedResults, butterflies_skipped: results.length - addedResults};
