@@ -28,6 +28,53 @@ fn parse(reply: store::Reply) -> Value {
 }
 
 #[test]
+fn importing_single_then_collection_deduplicates_remapped_recipes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("source.sqlite3");
+    store::init(&source).unwrap();
+    let db = store::open(&source).unwrap();
+    let red = engine::png(RgbaImage::from_pixel(2, 2, Rgba([255, 0, 0, 255]))).unwrap();
+    let blue = engine::png(RgbaImage::from_pixel(2, 2, Rgba([0, 0, 255, 255]))).unwrap();
+    let points = synthetic_points(0.5);
+    let a = store::import_photo(&db, "a.png", &red, &points).unwrap();
+    let b = store::import_photo(&db, "b.png", &red, &points).unwrap();
+    let c = store::import_photo(&db, "c.png", &blue, &points).unwrap();
+    let make_source = |p: &store::Portrait| {
+        let value = serde_json::to_value(p).unwrap();
+        json!({"id":p.id,"name":p.name,"sha":value["sha"],"point_sha":value["point_sha"],"weight":0.5,"raw_weight":0.5})
+    };
+    let first = "a".repeat(32);
+    let second = "b".repeat(32);
+    for (id, p, png) in [(&first, &b, &red), (&second, &a, &blue)] {
+        let recipe = json!({"engine":engine::VERSION,"sources":[make_source(p),make_source(&c)]});
+        db.execute(
+            "INSERT INTO result VALUES (?1,'2026-11-30T12:00:00Z',?2,?3)",
+            params![id, recipe.to_string(), png],
+        )
+        .unwrap();
+    }
+    let single = tmp.path().join("single.chrysalide");
+    let collection = tmp.path().join("collection.chrysalide");
+    store::export_butterflies(&db, &single, Some(&first)).unwrap();
+    store::export_butterflies(&db, &collection, None).unwrap();
+    let target = tmp.path().join("target.sqlite3");
+    store::init(&target).unwrap();
+    let mut target = store::open(&target).unwrap();
+    let local = store::import_photo(&target, "a.png", &red, &points).unwrap();
+    target
+        .execute("UPDATE portrait SET id=? WHERE id=?", params![a.id, local.id])
+        .unwrap();
+    assert_eq!(
+        store::import_db(&mut target, &single, true)
+            .unwrap()
+            .butterflies_added,
+        1
+    );
+    let report = store::import_db(&mut target, &collection, false).unwrap();
+    assert_eq!((report.butterflies_added, report.butterflies_skipped), (1, 1));
+}
+
+#[test]
 fn deleting_portrait_requires_current_count_and_removes_only_linked_results() {
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().join("test/atelier.sqlite3");

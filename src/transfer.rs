@@ -293,6 +293,41 @@ fn relink_recipe(
     Ok(())
 }
 
+fn recipe_identity(mut recipe: Value) -> Value {
+    if let Some(sources) = recipe.get_mut("sources").and_then(Value::as_array_mut) {
+        for source in sources.iter_mut().filter_map(Value::as_object_mut) {
+            if ["sha", "point_sha"]
+                .iter()
+                .all(|key| source.get(*key).is_some_and(Value::is_string))
+            {
+                source.remove("id");
+                source.remove("name");
+                for key in ["weight", "raw_weight"] {
+                    if let Some(weight) = source.get(key).and_then(Value::as_f64) {
+                        source.insert(key.into(), json!(if weight == 0. { 0. } else { weight }));
+                    }
+                }
+            }
+        }
+    }
+    recipe
+}
+
+fn has_result(db: &Connection, recipe: &Value, png: &[u8]) -> Result<bool, String> {
+    let identity = recipe_identity(recipe.clone());
+    let mut matches = db
+        .prepare("SELECT recipe FROM result WHERE png=?")
+        .map_err(msg)?;
+    let mut rows = matches.query([png]).map_err(msg)?;
+    while let Some(row) = rows.next().map_err(msg)? {
+        let candidate = serde_json::from_str(row.get_ref(0).map_err(msg)?.as_str().map_err(msg)?);
+        if candidate.is_ok_and(|value| recipe_identity(value) == identity) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub fn import_db(db: &mut Connection, source: &Path, single: bool) -> Result<ImportReport, String> {
     let mut source =
         Connection::open_with_flags(source, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(msg)?;
@@ -341,15 +376,7 @@ pub fn import_db(db: &mut Connection, source: &Path, single: bool) -> Result<Imp
         }
         let mut recipe: Value = serde_json::from_str(&recipe).map_err(msg)?;
         relink_recipe(&mut recipe, &links, single)?;
-        let recipe = recipe.to_string();
-        if target
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM result WHERE recipe=? AND png=?)",
-                params![recipe, png],
-                |r| r.get::<_, bool>(0),
-            )
-            .map_err(msg)?
-        {
+        if has_result(&target, &recipe, png)? {
             report.butterflies_skipped += 1;
         } else {
             let (_, mime) = engine::decode(png)?;
@@ -360,7 +387,7 @@ pub fn import_db(db: &mut Connection, source: &Path, single: bool) -> Result<Imp
             target
                 .execute(
                     "INSERT INTO result VALUES (?,?,?,?)",
-                    params![id, created, recipe, png],
+                    params![id, created, recipe.to_string(), png],
                 )
                 .map_err(msg)?;
             report.butterflies_added += 1;
