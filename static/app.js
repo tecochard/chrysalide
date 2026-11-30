@@ -610,6 +610,12 @@ $('preview-image').addEventListener('load', event => {
   if (image.dataset.frame === 'face' && !image.hidden) drawFaceDetail(image, $('preview-face'));
 });
 
+$('preview-image').addEventListener('error', event => {
+  if (!reopenedId || event.currentTarget.hidden) return;
+  setPreview();
+  previewState('error');
+});
+
 function updateGameAvailability() {
   if ($('jeu').hidden) return;
   const playable = portraits.length >= 2;
