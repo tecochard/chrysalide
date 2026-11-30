@@ -43,6 +43,25 @@ python3 -m http.server 8080 --bind 127.0.0.1 --directory dist-web
 
 Ouvre <http://127.0.0.1:8080/>. Pour le partager, héberge `dist-web/` à la racine d’un site HTTPS. L’installation est proposée par les navigateurs compatibles. Le mode dossier local n’est pas encore pris en charge.
 
+### Déployer le Web sur Façade
+
+Crée une application [statique construite par Docker](https://github.com/Sigma-studios/facade#static-sites) sur Façade. Depuis une CLI déjà connectée, remplace `chrysalide.example.com` par le domaine du site :
+
+```sh
+facade app create chrysalide --git https://github.com/tecochard/chrysalide --branch main \
+  --static . --dockerfile web/Dockerfile --domain chrysalide.example.com
+```
+
+Dans GitHub, crée l’environnement **production** (Settings → Environments), et limite-le à la branche `main` :
+
+| Type | Nom | Valeur |
+| --- | --- | --- |
+| Variable | `FACADE_SERVER` | URL HTTPS de l’API Façade, sans `/api` (ex. `https://facade.example.com`) |
+| Secret | `FACADE_TOKEN` | Jeton API Façade non limité à la lecture, créé par un compte dédié qui a accès à cette application |
+| Variable facultative | `FACADE_APP` | Nom de l’application si différent de `chrysalide` |
+
+Le workflow [Deploy web to Facade](.github/workflows/deploy-web.yml) se lance à chaque push sur `main`, y compris après une fusion. Il peut aussi être lancé manuellement sur `main`. Il demande à Façade de construire et servir le commit exact, puis attend la fin du déploiement. Laisse l’auto-déploiement natif de Façade désactivé pour éviter un second déclenchement. L’API Façade doit être joignable depuis GitHub Actions avec un certificat HTTPS valide.
+
 ### Desktop Linux
 
 Préparer Rust stable, Node.js (22 ou plus récent), npm, `pkg-config`, `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev` et les outils de compilation Linux. Depuis la racine du dépôt :

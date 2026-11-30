@@ -1,0 +1,68 @@
+name: Deploy web to Facade
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: facade-web-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event.deleted != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    environment: production
+    steps:
+      - name: Deploy current main commit and check the result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FACADE_SERVER: ${{ vars.FACADE_SERVER }}
+          FACADE_APP: ${{ vars.FACADE_APP || 'chrysalide' }}
+          FACADE_TOKEN: ${{ secrets.FACADE_TOKEN }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          if [[ "$GITHUB_SHA" != "$current" ]]; then
+            echo 'Skipping deployment: main already points to a newer commit.'
+            exit 0
+          fi
+
+          if [[ ! "$FACADE_SERVER" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?/?$ ]] \
+            || [[ ! "$FACADE_APP" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+            || [[ -z "$FACADE_TOKEN" ]]; then
+            echo '::error::Set FACADE_SERVER (HTTPS origin), FACADE_TOKEN and, optionally, FACADE_APP on the production environment.'
+            exit 1
+          fi
+
+          api="${FACADE_SERVER%/}/api"
+          request() {
+            curl --fail --silent --show-error --connect-timeout 10 --max-time 60 \
+              --proto '=https' --header "Authorization: Bearer $FACADE_TOKEN" "$@"
+          }
+
+          payload=$(jq -cn --arg commit "$GITHUB_SHA" '{commit: $commit}')
+          deployment=$(request --json "$payload" "$api/apps/$FACADE_APP/deploy")
+          id=$(jq -er '.id | select(type == "string" and test("^[0-9a-f-]{36}$"))' <<< "$deployment")
+          echo "Facade deployment $id for $GITHUB_SHA"
+
+          while true; do
+            deployment=$(request --retry 3 "$api/deployments/$id")
+            status=$(jq -er '.status' <<< "$deployment")
+            case "$status" in
+              queued|running) sleep 10 ;;
+              succeeded)
+                jq -e --arg commit "$GITHUB_SHA" '.commit == $commit' <<< "$deployment" >/dev/null
+                echo 'Deployment succeeded.'
+                exit 0
+                ;;
+              *)
+                echo "Facade did not report success. Check deployment $id in the Facade dashboard."
+                exit 1
+                ;;
+            esac
+          done

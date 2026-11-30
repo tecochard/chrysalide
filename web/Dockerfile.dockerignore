@@ -1,0 +1,15 @@
+**
+!package.json
+!package-lock.json
+!prepare.mjs
+!tauri.conf.json
+!icons/icon.png
+!frontend/detector.mjs
+!src/engine.rs
+!static/**
+!licenses/**
+!web/engine/Cargo.toml
+!web/engine/Cargo.lock
+!web/engine/src/**
+!web/client/**
+!web/sw.js
