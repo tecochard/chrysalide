@@ -3,6 +3,10 @@
 (() => {
   const invoke = window.__TAURI__.core.invoke;
   const workerUrl = new URL('/detector.mjs', location.href);
+  // WebView2 maps Tauri's custom protocols to a synthetic localhost origin.
+  const mediaOrigin = location.hostname === 'tauri.localhost'
+    ? `${location.protocol}//chrysalide-media.localhost`
+    : 'chrysalide-media://localhost';
   let detector;
   const hoverLandmarksKey = 'chrysalide.landmarksOnHover';
   let hoverLandmarks = false;
@@ -21,7 +25,7 @@
     get hoverLandmarks() { return hoverLandmarks; },
     mediaUrl(path) {
       return /^\/api\/(?:portraits\/[0-9a-f]{32}\/display|history\/[0-9a-f]{32}\.png)$/.test(path)
-        ? `chrysalide-media://localhost${path}` : path;
+        ? `${mediaOrigin}${path}` : path;
     },
     async request(path, options = {}) {
       const method = options.method ?? 'GET';

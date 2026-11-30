@@ -1,0 +1,7 @@
+{
+  "bundle": {
+    "targets": ["nsis"],
+    "icon": ["icons/icon.ico"],
+    "resources": ["licenses/Apache-2.0.txt", "licenses/THIRD-PARTY.md"]
+  }
+}

@@ -1,0 +1,36 @@
+name: Windows preview
+
+on:
+  push:
+    branches: [ci/windows-preview]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Set up Rust
+        run: |
+          rustup update stable
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default stable
+      - run: npm ci
+      - run: npm run assets
+      - name: Build Windows x64 installer
+        run: npm run tauri -- build --bundles nsis --target x86_64-pc-windows-msvc --ci -- --locked
+      - uses: actions/upload-artifact@v6
+        with:
+          name: chrysalide-windows-x64
+          path: target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          if-no-files-found: error
